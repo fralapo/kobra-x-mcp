@@ -260,13 +260,35 @@ class MappingToolTests(unittest.IsolatedAsyncioTestCase):
             ([rack_box(slots=[rack_slot(i, (9, 9, 9), status=0 if i == 3 else 5) for i in range(4)])], "empty or not ready"),
             ([rack_box(slots=[rack_slot(i, (9, 9, 9), material="PETG" if i == 3 else "PLA") for i in range(4)])], "only PLA"),
         ):
-            # A new session for each layout: the client merges the rack reports of one connection.
+            # A fresh fake printer for each layout (one long connection is tested below).
             self.scenario = Scenario(boxes=boxes)
             self.printer = install(self.scenario)
             _r, data, asked = await call("start_print", args)
             self.assertIn(word, data.get("refused", ""), (boxes, data))
             self.assertEqual(asked, [])
             self.assertEqual(self.printer.actions(), [])
+
+    async def test_rack_removed_within_one_connection(self) -> None:
+        """One long connection, as in real use: a rack read earlier must not stand in for the fresh report."""
+        args = {"filename": "cube.gcode", "confirm": True, "filament_mapping": [{"filament": 0, "slot": 3}]}
+        _r, data, _ = await call("start_print", {**args, "dry_run": True})
+        self.assertIn("slot 3: PLA #c80000", data["action"])
+        for boxes, word in (
+            ([], "no filament rack"),
+            ([rack_box(slots=[rack_slot(i, (9, 9, 9)) for i in range(3)])], "does not exist"),
+            ([rack_box(), rack_box(box_id=0)], "ACE unit"),
+            ([rack_box(slots=[rack_slot(i, (9, 9, 9), status=0 if i == 3 else 5) for i in range(4)])], "empty or not ready"),
+        ):
+            self.scenario.boxes = boxes
+            _r, data, asked = await call("start_print", args)
+            self.assertIn(word, data.get("refused", ""), (boxes, data))
+            self.assertEqual(asked, [])
+        self.assertEqual(self.printer.actions(), [])
+        # The full rack is back: the start goes through, with the colours of the last report.
+        self.scenario.boxes = [rack_box(slots=[rack_slot(i, (0, 200, 0)) for i in range(4)])]
+        _r, data, asked = await call("start_print", args)
+        self.assertEqual(data["outcome"], "accepted", data)
+        self.assertEqual(self.starts()[-1]["data"]["ams_settings"]["ams_box_mapping"][0]["ams_color"], [0, 200, 0, 255])
 
     async def test_not_idle_refused(self) -> None:
         self.scenario.info_state = "busy"

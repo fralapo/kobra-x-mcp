@@ -2,7 +2,8 @@
 
 Reads: status, temperatures, current job, files, filaments/ACE, device info.
 Physical actions: light, temperatures while idle, axis homing and jogging,
-motors off, fan, file upload, start, pause, resume and stop.
+motors off, fan, file upload, start (with an optional filament mapping), pause,
+resume and stop.
 
 Every physical action goes through three barriers, all inside the server:
 1. ``confirm=true`` (strict boolean);
