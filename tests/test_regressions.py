@@ -629,5 +629,25 @@ class StartWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(loop.time() - started, server.START_WATCH)
 
 
+class _Err:
+    def __init__(self, kind: str, code: int, message: str = "") -> None:
+        self.kind, self.code, self.message = kind, code, message
+
+
+class OpenErrorsTests(unittest.TestCase):
+    """Acceptance test 2026-12-01: after a stop the Kobra X sends print/stop with 10601 ("user
+    initiated"); it is not a fault and must not show among the open errors."""
+
+    def test_user_stop_is_not_an_open_error(self) -> None:
+        self.assertEqual(server.open_errors([_Err("print", 10601, "user initiated")]), [])
+
+    def test_user_pause_is_not_an_open_error(self) -> None:
+        self.assertEqual(server.open_errors([_Err("print", 10401, "user initiated")]), [])
+
+    def test_real_errors_are_kept(self) -> None:
+        shown = server.open_errors([_Err("print", 10111, "x"), _Err("print", 10601), _Err("tempature", 10601)])
+        self.assertEqual([(e["kind"], e["code"]) for e in shown], [("print", 10111), ("tempature", 10601)])
+
+
 if __name__ == "__main__":
     unittest.main()

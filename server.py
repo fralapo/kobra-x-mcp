@@ -121,6 +121,10 @@ UPLOAD_REPLY_MAX = 64 * 1024
 
 #: Code of a successful stop on the Kobra X ("user initiated"): NOT an error.
 STOP_OK_CODE = 10601
+PAUSE_OK_CODE = 10401
+#: "User initiated" codes with which the Kobra X confirms a stop and a pause (seen on 2026-12-01).
+#: A resume answers ``resuming``/200 (``done``), already accepted as a normal code.
+USER_ACTION_CODES = {"stop": STOP_OK_CODE, "pause": PAUSE_OK_CODE}
 OK_CODES = (None, 0, 200)
 
 #: Channel (``slicer`` or ``web``) of the topic of each command. Sources tested on the Kobra X
@@ -325,6 +329,17 @@ def validate_upload_name(name: object) -> str:
     return name
 
 
+def upload_stored_names(name: str) -> tuple[str, ...]:
+    """Names an upload can occupy on the printer.
+
+    The Kobra X unpacks an ``X.gcode.3mf`` and stores it as ``X.gcode``, on top of any file with
+    that name (seen on 2026-12-01): both names must be checked.
+    """
+    if name.lower().endswith(".gcode.3mf"):
+        return (name, name[: -len(".3mf")])
+    return (name,)
+
+
 def validate_local_file(path: object) -> tuple[str, int]:
     """Absolute path of a regular local file within the size limit."""
     if not isinstance(path, str) or not path.strip():
@@ -465,7 +480,7 @@ def evaluate_reply(reply: dict[str, Any] | None, action: str, msgid: str | None 
     code = reply.get("code")
     if state == "failed":
         return "rejected"
-    if action == "stop" and code == STOP_OK_CODE:
+    if code is not None and code == USER_ACTION_CODES.get(action):
         return "accepted"
     if code is None:
         theirs = reply.get("msgid")
@@ -1366,6 +1381,21 @@ def _temps_dict(state: PrinterState) -> dict[str, Any]:
     }
 
 
+def open_errors(errors: Any) -> list[dict[str, Any]]:
+    """Open errors to show in ``get_status``.
+
+    ``print`` reports with code 10601 (stop) or 10401 (pause), "user initiated", confirm a command
+    that was asked for, not a fault: the library keeps them among the errors (seen on the Kobra X on
+    2026-12-01) and they are dropped here.
+    """
+    confirmations = set(USER_ACTION_CODES.values())
+    return [
+        {"kind": e.kind, "code": e.code, "message": e.message}
+        for e in errors
+        if not (e.kind == "print" and e.code in confirmations)
+    ]
+
+
 def _position(client: _Client | None) -> dict[str, Any] | None:
     raw = client.raw_axis if client is not None else None
     if not isinstance(raw, dict):
@@ -1539,8 +1569,12 @@ async def _build_upload(local_path: object, remote_name: object) -> Plan:
         raise Refused("Printer state unknown: action refused for safety.")
     upload_token(state.file_upload_url)  # only checks that it is there
     records = await PRINTER.list_files("/")
-    if any(r.get("filename") == name for r in records):
-        raise Refused(f"A file named '{name}' already exists on the printer: choose another name (no overwrites).")
+    taken = {r.get("filename") for r in records}
+    for candidate in upload_stored_names(name):
+        if candidate in taken:
+            raise Refused(
+                f"A file named '{candidate}' already exists on the printer: choose another name (no overwrites)."
+            )
     if not records.complete:
         raise Refused(
             f"The printer has more than {len(records)} entries in the root and the listing read is incomplete: "
@@ -1717,7 +1751,7 @@ async def get_status() -> dict[str, Any]:
         "speed_mode": state.speed_mode_raw,
         "position_mm": _position(client),
         "homed_this_session": PRINTER.homed,
-        "open_errors": [{"kind": e.kind, "code": e.code, "message": e.message} for e in state.errors.values()],
+        "open_errors": open_errors(state.errors.values()),
     }
 
 
@@ -1874,7 +1908,7 @@ async def pause_print(
     plan: Annotated[Any, Resolve(_plan_pause_print)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_pause_print)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: pause the print in progress. Not verified on the Kobra X.
+    """PHYSICAL ACTION: pause the print in progress. Verified on the Kobra X: the printer answers 10401 and parks the head.
 
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
     """
@@ -1894,7 +1928,7 @@ async def resume_print(
     plan: Annotated[Any, Resolve(_plan_resume_print)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_resume_print)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: resume the paused print. Not verified on the Kobra X.
+    """PHYSICAL ACTION: resume the paused print. Verified on the Kobra X: it answers resuming/200 and prints again after the nozzle reheats (about 100 s).
 
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
     """
@@ -1914,7 +1948,7 @@ async def stop_print(
     plan: Annotated[Any, Resolve(_plan_stop_print)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_stop_print)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: cancel the print in progress (irreversible). Not verified on the Kobra X.
+    """PHYSICAL ACTION: cancel the print in progress (irreversible). Verified on the Kobra X: code 10601, the printer is free again within seconds.
 
     Uses the known taskid or "-1"; refuses only if the printer is clearly idle. Code 10601
     ("user initiated") is a success. Proceeds only with confirm=true and the person's confirmation.
@@ -2008,7 +2042,7 @@ async def motors_off(
     plan: Annotated[Any, Resolve(_plan_motors_off)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_motors_off)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: turn off the axis motors (homing must be done again). Not verified on the Kobra X.
+    """PHYSICAL ACTION: turn off the axis motors (homing must be done again). Verified on the Kobra X.
 
     Only while the printer is idle. Proceeds only with confirm=true and the person's confirmation.
     """
@@ -2029,7 +2063,7 @@ async def set_fan(
     plan: Annotated[Any, Resolve(_plan_set_fan)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_set_fan)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: set the part cooling fan (0-100 %). Not verified on the Kobra X by this server.
+    """PHYSICAL ACTION: set the part cooling fan (0-100 %). Verified on the Kobra X.
 
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
     """
@@ -2077,7 +2111,7 @@ async def upload_file(
     """ACTION: upload a local .gcode/.3mf file (absolute path, max 300 MB) to the printer's storage.
 
     Never overwrites: refuses if the name already exists. Does not start the print.
-    Upload of a plain .gcode was verified once on the Kobra X by this server; .gcode.3mf is not verified.
+    Upload of a plain .gcode was verified on the Kobra X. A .gcode.3mf is accepted but stored as .gcode (over any file of that name, so the server checks both names); starting one is not verified.
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the request (without the token).
     """
     preview = f"upload {local_path!r} to the printer"

@@ -134,6 +134,10 @@ class PureTests(unittest.TestCase):
     def test_evaluate_reply(self) -> None:
         self.assertEqual(server.evaluate_reply({"state": "stoped", "code": 10601}, "stop"), "accepted")
         self.assertEqual(server.evaluate_reply({"state": "stoped", "code": 10601}, "pause"), "rejected")
+        # Acceptance test 2026-12-01: a successful pause answers pausing/10401 ("user initiated").
+        self.assertEqual(server.evaluate_reply({"state": "pausing", "code": 10401}, "pause"), "accepted")
+        self.assertEqual(server.evaluate_reply({"state": "pausing", "code": 10401}, "resume"), "rejected")
+        self.assertEqual(server.evaluate_reply({"state": "failed", "code": 10401}, "pause"), "rejected")
         self.assertEqual(server.evaluate_reply({"state": "failed", "code": 200}, "move"), "rejected")
         self.assertEqual(server.evaluate_reply({"state": "done", "code": 200}, "move"), "accepted")
         self.assertEqual(server.evaluate_reply(None, "move"), "uncertain")

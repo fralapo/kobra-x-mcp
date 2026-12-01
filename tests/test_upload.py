@@ -345,6 +345,21 @@ class TruncatedListingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(data["listing_complete"], False)
         self.assertIn("incomplete", data["note"])
 
+    async def test_gcode_3mf_refused_when_unpacked_name_exists(self) -> None:
+        # Acceptance test 2026-12-01: the Kobra X stores X.gcode.3mf as X.gcode, over the existing file.
+        self._files(5)
+        _r, data, asked = await call(
+            "upload_file", {"local_path": self.path, "remote_name": "f0003.gcode.3mf", "confirm": True}
+        )
+        self.assertIn("'f0003.gcode'", data.get("refused", ""), data)
+        self.assertIn("overwrites", data["refused"])
+        self.assertEqual(asked, [])
+
+    def test_stored_names(self) -> None:
+        self.assertEqual(server.upload_stored_names("a.GCODE.3mf"), ("a.GCODE.3mf", "a.GCODE"))
+        self.assertEqual(server.upload_stored_names("a.gcode"), ("a.gcode",))
+        self.assertEqual(server.upload_stored_names("a.3mf"), ("a.3mf",))
+
     async def test_upload_refused_when_overwrite_cannot_be_excluded(self) -> None:
         self._files(200)  # f0170.gcode exists on the printer but is beyond the entries read
         _r, data, asked = await call("upload_file", {"local_path": self.path, "confirm": True})

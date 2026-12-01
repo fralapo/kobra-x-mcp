@@ -223,13 +223,13 @@ with `dry_run`; that is not counted as verification here.
 | `motors_off` | **physical action** | turns the stepper motors off (homing must be redone) | yes: accepted; the homed flag was reset |
 | `set_fan` | **physical action** | part cooling fan 0-100 % | yes: 30 % observed in the status, then 0 % |
 | `set_print_speed` | **physical action** | speed mode of the print in progress: 1 quiet, 2 standard, 3 sport (`print/update` on the `web` channel), only while printing | yes, once: mode 3 accepted (`updated`, code 200) and read back as 3 after about 8 s |
-| `upload_file` | **action** | uploads a local `.gcode`/`.3mf` (up to 300 MB, never overwrites) | yes, once: a plain `.gcode` from OrcaSlicer was accepted. `.gcode.3mf` is not verified |
+| `upload_file` | **action** | uploads a local `.gcode`/`.3mf` (up to 300 MB, never overwrites) | yes, once: a plain `.gcode` from OrcaSlicer was accepted. A `.gcode.3mf` is accepted too but the printer unpacks it and stores it as `.gcode`, over any file with that name, so the server checks both names. Starting a `.gcode.3mf` is not verified |
 | `start_print` | **physical action** | starts a file from the storage root with `use_ams=false` (no filament mapping) | yes, once: the print started and completed; the printer loaded slot 0 by itself |
-| `pause_print` | **physical action** | pause | no |
-| `resume_print` | **physical action** | resume | no |
-| `stop_print` | **physical action** | cancels the print (irreversible) | no |
+| `pause_print` | **physical action** | pause | yes, once: `pausing`/10401, state `paused`, the head parks and stays still for 67 s |
+| `resume_print` | **physical action** | resume | yes, once: `resuming`/200, then the nozzle reheats (about 100 s) and the print goes on to the end |
+| `stop_print` | **physical action** | cancels the print (irreversible) | yes, several times: `stopping`/10601, free again in about 2 s during heating and in about 26 s from a pause; a second stop sent while stopping is accepted too |
 
-`pause_print`, `resume_print` and `stop_print` were not verified: the one real print ran to the end without them.
+Acceptance test of 2026-12-01: stop during heating, pause, a 67 s pause, resume and a natural end (a 30×30×4 mm test piece, 20 layers) all worked on a real printer. Not verified: a stop while the print is moving, a pause longer than a few minutes, and the filament mapping. The printer lowers the nozzle target to 140 °C by itself during a pause, so a resume is not instant.
 
 ### First real print
 
@@ -348,7 +348,7 @@ Limits enforced in code and covered by the tests:
   numbering, and no print was made with mapping.
 - **Uploads and starts work only with files in the root** of the internal storage. The `filepath` value needed to
   start a file in a subfolder (for example `/test_model`) is not verified, so `start_print` refuses folders.
-- **Only plain `.gcode` was printed.** `.gcode.3mf` files can be uploaded, but starting one is not verified.
+- **Only plain `.gcode` was printed.** A `.gcode.3mf` can be uploaded but the printer stores it as `.gcode`, and starting one is not verified.
 - **Speed mode only while printing.** `set_print_speed` accepts only 1, 2 or 3 and refuses when no print is running.
   The printer resets the mode to 2 at the end of a print.
 - **TLS without certificate verification.** The printer's MQTT broker uses a self-signed certificate that differs
@@ -405,8 +405,8 @@ printers are outside the scope of this project.
 Yes, verified once. On 2026-12-01 the server uploaded a plain `.gcode` sliced with OrcaSlicer, started it, and the
 Kobra X completed an 83-minute print with no errors (see [First real print](#first-real-print)). It starts only files
 in the root of the printer's storage and does not map filaments (`use_ams=false`): the printer loaded slot 0 by
-itself, so you cannot choose the colour. `.gcode.3mf` files are not verified. `pause_print`, `resume_print` and
-`stop_print` are still untested on hardware.
+itself, so you cannot choose the colour. starting a `.gcode.3mf` is not verified. `pause_print`, `resume_print` and `stop_print` were tested on a
+real print on 2026-12-01 (see the tools table).
 
 ### Can it change the print speed?
 
