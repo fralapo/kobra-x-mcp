@@ -43,6 +43,28 @@ def report_topic(kind: str) -> str:
     return f"anycubic/anycubicCloud/v1/printer/public/{MODEL_ID}/{DEVICE_ID}/{kind}/report"
 
 
+def rack_slot(index: int, color: tuple[int, int, int], material: str = "PLA", status: int = 5) -> dict[str, Any]:
+    """One slot of a ``multiColorBox`` report, in the shape seen on a Kobra X (firmware 2.0.2.8)."""
+    return {
+        "brand_name": "anycubic", "color": list(color), "color_group": [[*color, 255]], "consumables_percent": 100,
+        "edit_status": 1, "icon_type": 0, "index": index, "material_name": "", "sku": "", "status": status,
+        "type": material, "weight": 1000,
+    }
+
+
+def rack_box(slots: list[dict[str, Any]] | None = None, box_id: int = -1) -> dict[str, Any]:
+    """The 4-slot rack on the print head (box id -1) with synthetic colours; ``box_id`` >= 0 is an ACE unit."""
+    if slots is None:
+        slots = [
+            rack_slot(0, (250, 250, 250)), rack_slot(1, (10, 10, 10)),
+            rack_slot(2, (0, 0, 200)), rack_slot(3, (200, 0, 0)),
+        ]
+    return {
+        "auto_feed": 0, "drying_status": {"duration": 0, "remain_time": 0, "status": 0, "target_temp": 0},
+        "humidity": 0, "id": box_id, "loaded_slot": -1, "model_id": 40002, "slots": slots, "status": 1, "temp": 0,
+    }
+
+
 @dataclass
 class Scenario:
     """Simulated printer state and rules for answering the commands."""
@@ -78,6 +100,9 @@ class Scenario:
     home_delay: float = 0.05
     start_outcome: str = "heating"  # heating | abort10111 | silent
     stop_code: int = 10601
+    #: Boxes of the ``multiColorBox`` report (see ``rack_box``). Empty: no rack reported.
+    boxes: list[dict[str, Any]] = field(default_factory=list)
+    answer_boxes: bool = True
 
     def reports(self) -> list[dict[str, Any]]:
         out = []
@@ -101,10 +126,12 @@ class Scenario:
                 "lights": [{"type": 3, "status": 1 if self.light_on else 0,
                             "brightness": self.light_brightness if self.light_on else 0}]}},
             {"type": "fan", "action": "query", "state": "done", "code": 200, "data": {"fan_speed_pct": self.fan_pct}},
-            {"type": "multiColorBox", "action": "getInfo", "state": "success", "code": 200, "data": {"multi_color_box": []}},
             {"type": "peripherie", "action": "query", "state": "done", "code": 200, "data": {"camera": 1, "multiColorBox": 1, "udisk": 0}},
             {"type": "axis", "action": "query", "state": "done", "code": 200, "data": dict(self.position)},
         ]
+        if self.answer_boxes:
+            out.append({"type": "multiColorBox", "action": "getInfo", "state": "success", "code": 200,
+                        "data": {"head_tools_model": 1, "multi_color_box": json.loads(json.dumps(self.boxes))}})
         return out
 
     def respond(self, payload: dict[str, Any]) -> list[tuple[float, dict[str, Any]]]:

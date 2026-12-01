@@ -54,6 +54,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 from anycubic_lan import (
+    AceSlot,
     AnycubicLanClient,
     AnycubicLanError,
     PrinterState,
@@ -176,6 +177,18 @@ StrictJogMm = Annotated[int, Field(strict=True, description=f"Whole millimetres,
 StrictFanPct = Annotated[int, Field(strict=True, description="Part cooling fan, 0-100 %.")]
 StrictSpeedMode = Annotated[int, Field(strict=True, description="Speed mode: 1 quiet, 2 standard, 3 sport.")]
 StrictLeveling = Annotated[bool, Field(strict=True, description="Automatic bed leveling before printing.")]
+FilamentMapping = Annotated[
+    list[dict[str, Any]] | None,
+    Field(
+        description=(
+            "Optional. Which rack slot feeds each filament of the file: one entry for each filament, "
+            '{"filament": 0, "slot": 3}, where filament is the tool number in the G-code (T0 = 0) and slot is the '
+            'rack slot 0-3 from get_filaments. Optional checks in each entry: "material" ("PLA") and "color" '
+            '("#rrggbb"); the start is refused if the slot holds something else. Omit to start without mapping '
+            "(the printer then loads slot 0 by itself)."
+        )
+    ),
+]
 JogAxis = Literal["x", "y", "z"]
 JogDirection = Literal["plus", "minus"]
 
@@ -288,11 +301,156 @@ def speed_mode_data(task_id: int | str, mode: object) -> dict[str, Any]:
     return {"taskid": str(task_id), "settings": {"print_speed_mode": mode}}
 
 
-def start_print_data(filename: str, filesize: int, auto_leveling: bool) -> dict[str, Any]:
-    """``print/start`` for a file in the root of the internal storage, WITHOUT the ACE (first version).
+#: Box id of the spool rack on the print head in ``multiColorBox`` reports (ids 0-3 are ACE units).
+RACK_BOX_ID = -1
+#: Slots of the rack when no ACE is connected. With an ACE the numbering changes: not supported.
+RACK_SLOTS = 4
+#: ``status`` of a slot whose filament is loaded and ready.
+SLOT_READY = 5
+#: Materials that may be mapped. PLA only, for now.
+MAPPING_MATERIALS = ("PLA",)
+_MAPPING_KEYS = {"filament", "slot", "material", "color"}
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
+
+def _strict_int(name: str, value: object, low: int, high: int) -> int:
+    """A real integer in range: no booleans, floats or strings."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise Refused(f"{name} must be a whole number, got {value!r}.")
+    if value < low or value > high:
+        raise Refused(f"{name} out of range: {value} (allowed {low}-{high}).")
+    return value
+
+
+def validate_filament_mapping(mapping: object) -> list[dict[str, Any]]:
+    """Check the shape of ``filament_mapping`` (pure: the rack is checked by ``filament_mapping_data``).
+
+    A list of ``{"filament": n, "slot": s}`` with optional ``"material"`` and ``"color"`` (what the
+    caller expects to find in that slot). The filaments must be exactly 0..n-1, each once (one entry
+    for each filament of the file, ``T0``, ``T1``, ...), and a slot may feed only one filament.
+    """
+    if not isinstance(mapping, list) or not mapping:
+        raise Refused("filament_mapping must be a list with at least one entry (omit it to start without mapping).")
+    if len(mapping) > RACK_SLOTS:
+        raise Refused(f"filament_mapping has {len(mapping)} entries: the rack has {RACK_SLOTS} slots.")
+    entries: list[dict[str, Any]] = []
+    for position, raw in enumerate(mapping):
+        if not isinstance(raw, dict):
+            raise Refused(f"filament_mapping entry {position} must be an object, got {raw!r}.")
+        unknown = sorted(str(k) for k in raw if k not in _MAPPING_KEYS)
+        if unknown:
+            raise Refused(f"filament_mapping entry {position} has unknown fields: {', '.join(unknown)}.")
+        if "filament" not in raw or "slot" not in raw:
+            raise Refused(f"filament_mapping entry {position} needs both 'filament' and 'slot'.")
+        entry: dict[str, Any] = {
+            "filament": _strict_int(f"filament (entry {position})", raw["filament"], 0, RACK_SLOTS - 1),
+            "slot": _strict_int(f"slot (entry {position})", raw["slot"], 0, RACK_SLOTS - 1),
+        }
+        material = raw.get("material")
+        if material is not None:
+            if not isinstance(material, str) or material.strip().upper() not in MAPPING_MATERIALS:
+                raise Refused(
+                    f"material (entry {position}) must be one of {', '.join(MAPPING_MATERIALS)}, got {material!r}."
+                )
+            entry["material"] = material.strip().upper()
+        color = raw.get("color")
+        if color is not None:
+            if not isinstance(color, str) or _HEX_COLOR.fullmatch(color) is None:
+                raise Refused(f"color (entry {position}) must look like \"#rrggbb\", got {color!r}.")
+            entry["color"] = color.lower()
+        entries.append(entry)
+    filaments = [e["filament"] for e in entries]
+    if len(set(filaments)) != len(filaments):
+        raise Refused("filament_mapping names the same filament twice.")
+    if sorted(filaments) != list(range(len(entries))):
+        raise Refused(
+            f"filament_mapping must name the filaments 0 to {len(entries) - 1}, each once (got {sorted(filaments)})."
+        )
+    slots = [e["slot"] for e in entries]
+    if len(set(slots)) != len(slots):
+        raise Refused("filament_mapping uses the same slot for two filaments.")
+    return sorted(entries, key=lambda e: e["filament"])
+
+
+def rack_slots(boxes: object) -> dict[int, AceSlot]:
+    """Slots of the head rack by index, from the boxes of a fresh ``multiColorBox`` report.
+
+    Only the layout verified on the Kobra X is accepted: the rack alone (one box, id -1). With an
+    ACE unit the ``ams_index`` numbering is different and not verified, so that is refused.
+    """
+    found = list(boxes) if isinstance(boxes, (list, tuple)) else []
+    if not found:
+        raise Refused("The printer reports no filament rack: filament mapping refused.")
+    if any(box.id != RACK_BOX_ID for box in found):
+        raise Refused(
+            "The printer reports an ACE unit: the slot numbering with an ACE is not verified, "
+            "filament mapping refused."
+        )
+    if len(found) != 1:
+        raise Refused("The printer reports more than one rack: filament mapping refused.")
+    slots: dict[int, AceSlot] = {}
+    for slot in found[0].slots:
+        if slot.index is None or slot.index in slots:
+            raise Refused("The printer's rack report is not readable: filament mapping refused.")
+        slots[slot.index] = slot
+    if not slots:
+        raise Refused("The printer's rack reports no slots: filament mapping refused.")
+    return slots
+
+
+def filament_mapping_data(mapping: object, slots: dict[int, AceSlot]) -> tuple[list[dict[str, Any]], list[str]]:
+    """``ams_box_mapping`` entries and the table lines shown to the person.
+
+    Every slot named must exist in the rack just read, be loaded, hold an allowed material and
+    have a known colour; a material or colour given by the caller must match the slot.
+    ``ams_index`` is the slot index of the rack (0-3 with no ACE); colours are ``[r, g, b, 255]``.
+    """
+    entries = validate_filament_mapping(mapping)
+    out: list[dict[str, Any]] = []
+    lines: list[str] = []
+    for entry in entries:
+        index = entry["slot"]
+        slot = slots.get(index)
+        if slot is None:
+            raise Refused(f"Slot {index} does not exist in the rack (slots reported: {sorted(slots)}).")
+        if slot.status != SLOT_READY:
+            raise Refused(f"Slot {index} is empty or not ready (status {slot.status!r}).")
+        material = (slot.material or "").strip().upper()
+        if material not in MAPPING_MATERIALS:
+            raise Refused(
+                f"Slot {index} holds {slot.material!r}: only {', '.join(MAPPING_MATERIALS)} may be mapped for now."
+            )
+        if slot.color is None:
+            raise Refused(f"Slot {index} has no readable colour.")
+        color_hex = "#{:02x}{:02x}{:02x}".format(*slot.color)
+        if entry.get("material", material) != material:
+            raise Refused(f"Slot {index} holds {material}, not the requested {entry['material']}.")
+        if entry.get("color", color_hex) != color_hex:
+            raise Refused(f"Slot {index} holds colour {color_hex}, not the requested {entry['color']}.")
+        rgba = [*slot.color, 255]
+        out.append(
+            {
+                "paint_index": entry["filament"],
+                "ams_index": index,
+                "paint_color": list(rgba),
+                "ams_color": list(rgba),
+                "material_type": material,
+            }
+        )
+        lines.append(f"filament {entry['filament']} (T{entry['filament']}) -> slot {index}: {material} {color_hex}")
+    return out, lines
+
+
+def start_print_data(
+    filename: str, filesize: int, auto_leveling: bool, ams_box_mapping: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """``print/start`` for a file in the root of the internal storage.
+
+    Without ``ams_box_mapping`` it sends ``use_ams=false`` and an empty mapping (the printer then
+    loads slot 0 by itself); with it, ``use_ams=true`` and the entries of ``filament_mapping_data``.
     ``filepath`` is the folder ``"/"``: with ``"/<name>"`` the Kobra X ends with 10111.
     """
+    mapping = [dict(entry) for entry in ams_box_mapping] if ams_box_mapping else []
     return {
         "taskid": "-1",
         "url": "",
@@ -302,7 +460,7 @@ def start_print_data(filename: str, filesize: int, auto_leveling: bool) -> dict[
         "filetype": 1,
         "project_type": 1,
         "filesize": filesize,
-        "ams_settings": {"use_ams": False, "ams_box_mapping": []},
+        "ams_settings": {"use_ams": bool(mapping), "ams_box_mapping": mapping},
         "task_settings": {
             "auto_leveling": 1 if auto_leveling else 0,
             "vibration_compensation": 0,
@@ -1589,15 +1747,21 @@ async def _build_upload(local_path: object, remote_name: object) -> Plan:
     return Plan("http", "upload", data, text, check="upload")
 
 
-async def _build_start(filename: object, auto_leveling: object) -> Plan:
+async def _build_start(filename: object, auto_leveling: object, filament_mapping: object = None) -> Plan:
     if not isinstance(filename, str) or not filename.strip():
         raise Refused("Give the name of the file to print.")
     if "/" in filename or "\\" in filename:
         raise Refused("First version: only files in the root of the storage can be started (no folders).")
     if not isinstance(auto_leveling, bool):
         raise Refused("auto_leveling must be true or false.")
-    client, state = await PRINTER.fresh_state(("info",))
+    if filament_mapping is not None:
+        # Shape first: a malformed mapping is refused without asking the printer anything.
+        validate_filament_mapping(filament_mapping)
+    client, state = await PRINTER.fresh_state(("info",) if filament_mapping is None else ("info", "multiColorBox"))
     require_idle(state, "Starting a print")
+    ams_mapping, table = (None, [])
+    if filament_mapping is not None:
+        ams_mapping, table = filament_mapping_data(filament_mapping, rack_slots(state.ace_boxes))
     records = await PRINTER.list_files("/")
     match = [r for r in records if r.get("filename") == filename and not r.get("is_dir")]
     if not match and not records.complete:
@@ -1610,12 +1774,23 @@ async def _build_start(filename: object, auto_leveling: object) -> Plan:
     size = match[0].get("size")
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         raise Refused("The printer did not report the file size.")
-    data = start_print_data(filename, size, auto_leveling)
-    text = (
-        f"START PRINTING '{filename}' ({size} bytes) without filament mapping (use_ams=false: in the one "
-        f"real test the printer loaded slot 0 by itself; the slot cannot be chosen), automatic leveling "
-        f"{'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed."
-    )
+    data = start_print_data(filename, size, auto_leveling, ams_mapping)
+    if ams_mapping is None:
+        text = (
+            f"START PRINTING '{filename}' ({size} bytes) without filament mapping (use_ams=false: in the one "
+            f"real test the printer loaded slot 0 by itself; the slot cannot be chosen), automatic leveling "
+            f"{'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed."
+        )
+    else:
+        # The table is part of what the person confirms: a rack change after the confirmation
+        # changes the signature and the start is not sent.
+        text = (
+            f"START PRINTING '{filename}' ({size} bytes) with filament mapping (use_ams=true), automatic leveling "
+            f"{'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed.\n"
+            "Filament of the file -> rack slot (as read from the printer now):\n"
+            + "\n".join(f"  {line}" for line in table)
+            + "\nThe server cannot read the file: check that it uses exactly these filaments."
+        )
     return Plan("print", "start", data, text, check="start", wait=START_WAIT)
 
 
@@ -2118,8 +2293,8 @@ async def upload_file(
     return await _execute(lambda: _build_upload(local_path, remote_name), confirm, dry_run, plan, approval, preview)
 
 
-async def _plan_start_print(filename, auto_leveling, confirm, dry_run):  # type: ignore[no-untyped-def]
-    return await _plan_or_skip(lambda: _build_start(filename, auto_leveling), confirm, dry_run)
+async def _plan_start_print(filename, auto_leveling, confirm, dry_run, filament_mapping=None):  # type: ignore[no-untyped-def]
+    return await _plan_or_skip(lambda: _build_start(filename, auto_leveling, filament_mapping), confirm, dry_run)
 
 
 _confirm_start_print = _make_confirm(_plan_start_print)
@@ -2128,20 +2303,31 @@ _confirm_start_print = _make_confirm(_plan_start_print)
 async def start_print(
     filename: str,
     auto_leveling: StrictLeveling = True,
+    filament_mapping: FilamentMapping = None,
     confirm: StrictConfirm = False,
     dry_run: StrictDryRun = False,
     plan: Annotated[Any, Resolve(_plan_start_print)] = None,
     approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_start_print)] = None,
 ) -> dict[str, Any]:
-    """PHYSICAL ACTION: start printing a file already in the root of the internal storage, without filament mapping.
+    """PHYSICAL ACTION: start printing a file already in the root of the internal storage.
 
-    Only while the printer is idle. Verified once on the Kobra X with use_ams=false: the printer loaded
-    slot 0 by itself, so the slot (colour) cannot be chosen. After the start it watches the printer for
-    ~6 s to detect an immediate stop.
+    Only while the printer is idle. Without filament_mapping it sends use_ams=false (verified on the
+    Kobra X: the printer loads slot 0 by itself). With filament_mapping it sends use_ams=true and one
+    entry for each filament of the file, e.g. [{"filament": 0, "slot": 3}]: only the 4-slot rack with
+    no ACE, only loaded PLA slots read from the printer right before the start; the confirmation shows
+    the table "filament -> slot, material, colour". The server cannot read the file: the caller must
+    name every filament the G-code uses. After the start it watches the printer for ~6 s to detect an
+    immediate stop.
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
     """
-    preview = f"start printing {filename!r} without the ACE"
-    return await _execute(lambda: _build_start(filename, auto_leveling), confirm, dry_run, plan, approval, preview)
+    preview = (
+        f"start printing {filename!r} without the ACE"
+        if filament_mapping is None
+        else f"start printing {filename!r} with the filament mapping {filament_mapping!r}"
+    )
+    return await _execute(
+        lambda: _build_start(filename, auto_leveling, filament_mapping), confirm, dry_run, plan, approval, preview
+    )
 
 
 READ_TOOLS = (get_status, get_temperatures, get_current_job, list_files, get_filaments, get_printer_info)
