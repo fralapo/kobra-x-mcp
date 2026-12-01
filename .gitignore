@@ -1,0 +1,26 @@
+# Python environment and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Credentials or local data: never in the repository
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*credential*
+*secret*
+*token*
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store

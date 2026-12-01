@@ -1,0 +1,31 @@
+[project]
+name = "kobra-x-mcp"
+version = "0.1.0"
+description = "Unofficial local MCP server (stdio) to monitor and control an Anycubic Kobra X 3D printer over LAN"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+keywords = ["mcp", "model-context-protocol", "anycubic", "kobra-x", "3d-printer", "mqtt"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Printing",
+]
+# Every dependency imported directly by server.py and kobra_own.py, pinned.
+# The exact versions of the whole environment are in requirements.lock.
+dependencies = [
+    "anycubic-lan==0.1.3",
+    "mcp==2.3.0",
+    "aiohttp==3.14.5",
+    "paho-mqtt==2.2.0",
+    "cryptography==50.0.2",
+    "pydantic==2.14.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/fralapo/kobra-x-mcp"
+Repository = "https://github.com/fralapo/kobra-x-mcp"
+Issues = "https://github.com/fralapo/kobra-x-mcp/issues"
