@@ -1,0 +1,31 @@
+# kobra-x-mcp
+
+> kobra-x-mcp is an unofficial Model Context Protocol (MCP) server that lets an AI assistant such as Claude Code monitor and control an Anycubic Kobra X 3D printer over the local network. It uses the printer's LAN mode (MQTT over TLS on port 9883, HTTP on port 18910), runs locally over stdio, needs no Anycubic account and no cloud, and is licensed under MIT.
+
+Key facts:
+
+- Tested only on the Anycubic Kobra X, firmware 2.0.2.8 (model id 20030), on 2026-12-01. Other models are untested.
+- Read-only tools: status, temperatures, current job, stored files, filament slots, device info.
+- Physical actions: light, temperatures, home, jog, motors off, fan, file upload, start, pause, resume, stop.
+- Verified on a real printer: reads, light, fan, temperatures, home, jog on X, Y and Z, and motors off. Not yet verified on hardware: upload, start, pause, resume and stop.
+- Safety: strict `confirm=true`, limits (nozzle at most 260 °C, bed at most 100 °C, jog 1-10 mm, Z only upwards), a fresh state check right before sending, no retries.
+- Confirmation: `KOBRA_CONFIRM_MODE=ask` (default) asks the user to confirm each physical action through MCP elicitation and refuses if the client cannot ask; `auto` is an opt-in mode with no prompt.
+- Not supported: raw G-code, remote access, the Anycubic cloud, other printer models.
+- Unofficial: not affiliated with, endorsed by or supported by Anycubic. The server commands a hot, moving machine; use it at your own risk.
+
+## Documentation
+
+- [README](https://github.com/fralapo/kobra-x-mcp/blob/main/README.md): installation, configuration, tools, safety model, limitations, FAQ and comparison with related projects.
+- [Security policy](https://github.com/fralapo/kobra-x-mcp/blob/main/SECURITY.md): how to report a vulnerability and the physical-safety note.
+- [Contributing](https://github.com/fralapo/kobra-x-mcp/blob/main/CONTRIBUTING.md): the pattern every new physical command must follow and how to test without a real printer.
+
+## Source
+
+- [server.py](https://github.com/fralapo/kobra-x-mcp/blob/main/server.py): the MCP server, tools, safety barriers and confirmation modes.
+- [kobra_own.py](https://github.com/fralapo/kobra-x-mcp/blob/main/kobra_own.py): a minimal read-only LAN client, independent of the `anycubic-lan` library.
+- [tests](https://github.com/fralapo/kobra-x-mcp/tree/main/tests): the test suite, which runs only against an in-memory fake printer.
+
+## Optional
+
+- [License (MIT)](https://github.com/fralapo/kobra-x-mcp/blob/main/LICENSE)
+- [Citation metadata](https://github.com/fralapo/kobra-x-mcp/blob/main/CITATION.cff)

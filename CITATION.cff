@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "kobra-x-mcp: an unofficial MCP server to monitor and control an Anycubic Kobra X over LAN"
+type: software
+authors:
+  - alias: "fralapo"
+date-released: 2026-12-01
+license: MIT
+repository-code: "https://github.com/fralapo/kobra-x-mcp"
+url: "https://github.com/fralapo/kobra-x-mcp"
+abstract: >-
+  An unofficial Model Context Protocol (MCP) server that lets an AI assistant monitor and
+  control an Anycubic Kobra X 3D printer over the local network, using the printer's LAN mode
+  (MQTT over TLS and HTTP). Physical actions are validated, limited, rechecked against a fresh
+  printer state and, by default, confirmed by the user through MCP elicitation.
+keywords:
+  - mcp
+  - model-context-protocol
+  - anycubic
+  - kobra-x
+  - 3d-printing
+  - mqtt
+  - claude
+  - ai-agents
