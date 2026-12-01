@@ -43,7 +43,7 @@ Last checked against a real printer on **2026-12-01**, Kobra X firmware **2.0.2.
 | Actions | Light, temperatures, home, jog, motors off, fan, print speed mode, file upload, start, pause, resume, stop |
 | Confirmation | `ask` (default): you approve each physical action. `auto`: opt-in, no prompt |
 | Always enforced | Strict `confirm=true`, temperature and movement limits, state checks, no retries |
-| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z, motors off, upload, start (one complete print), speed mode, pause, resume, stop, and a single-colour start mapped to a chosen rack slot. Not yet: a multi-colour print |
+| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z, motors off, upload, start (one complete print), speed mode, pause, resume, stop, a single-colour start mapped to a chosen rack slot, and a two-colour start (a colour change from slot 3 to slot 0). Not yet: a full multi-colour print to the end |
 | License | MIT |
 
 ## Contents
@@ -288,7 +288,7 @@ printer reports it, with alpha 255.
 |---|---|---|
 | Entry fields `paint_index`, `ams_index`, `paint_color`, `ams_color`, `material_type` | kobracontrol `docs/protocol.md` and `ace.py`, Kobralink `types.ts`, Rinkhals `mqtt.md`, anycubic-lan `PROTOCOL.md` | read in four sources; accepted by the Kobra X |
 | Colours as `[r, g, b, a]` | kobracontrol, Kobralink, Rinkhals. The anycubic-lan example (a Kobra S1) uses `[r, g, b]` | the sources differ; `[r, g, b, 255]` was accepted by the Kobra X. `[r, g, b]` was not tried |
-| `ams_index` with the rack only (no ACE): the slot index 0-3 | kobracontrol and Kobralink agree | verified for slot 3 |
+| `ams_index` with the rack only (no ACE): the slot index 0-3 | kobracontrol and Kobralink agree | verified for slots 3 and 0 |
 | `ams_index` with an ACE: rack 0-2, ACE `4 + unit * 4 + slot` | kobracontrol, Kobralink; anycubic-lan does not know | not verified, so refused |
 
 Test of 2026-12-01 on a real Kobra X (firmware 2.0.2.8, rack only, four PLA spools entered by hand): the 30×30×4 mm
@@ -300,8 +300,16 @@ test piece, a plain single-filament `.gcode` from OrcaSlicer, started with `[{"f
 - The print ran its 20 layers and finished in about 10 minutes from the start, with no errors.
 - The slot was read from the printer's reports. Nobody looked at the colour of the piece.
 
-Not verified: a file with two or more filaments (a colour change), slots 0, 1 and 2 through the mapping, a mapping
-with fewer entries than the file has filaments, an ACE unit, and a `.gcode.3mf`.
+Second test of 2026-12-01: a real part (a 375-layer spool attachment) sliced with OrcaSlicer, one colour change after the
+first layer, started with `[{"filament": 0, "slot": 3}, {"filament": 1, "slot": 0}]`. The printer reported both
+filaments of the file (`paint_infos`: red, white), fed slot 3 (`extfilbox_filament_feeding`), printed the first layer,
+unfed (`extfilbox_filament_unfeeding`) and read active slot 0 from layer 2 on, then ran in sport mode set with
+`set_print_speed`. The colour change was confirmed by eye. At layer 66 the printer paused
+by itself with "Channel 1 clog detected" (slot 0): the white spool was tangled. The print was stopped; it was not
+finished, so a full multi-colour print to the end is still not verified.
+
+Not verified: slots 1 and 2 through the mapping, a mapping with fewer entries than the file has filaments, a
+multi-colour print finished to the end, an ACE unit, and a `.gcode.3mf`.
 
 ## Safety model
 
@@ -393,10 +401,10 @@ Limits enforced in code and covered by the tests:
 
 - **No raw G-code.** The LAN protocol has no command for arbitrary G-code, and this server does not expose one.
   There are also no tools for the Z offset, free extrusion, firmware updates, or filament drying.
-- **Filament mapping is verified for one filament only.** With `filament_mapping`, `start_print` chooses the rack
-  slot; one single-colour print mapped to slot 3 was made. **A multi-colour print was not made**: the message can carry
-  several entries, but a colour change was never run through this server. Only the 4-slot rack with no ACE unit and
-  only PLA are accepted. Without `filament_mapping` the printer loads slot 0 by itself.
+- **Filament mapping works with one colour change.** With `filament_mapping`, `start_print` chooses the rack slot of
+  each filament; a single-colour print on slot 3 and a two-colour print (slot 3, then slot 0) were started. **No
+  multi-colour print was finished to the end** (the second one stopped at layer 66 on a tangled spool). Only the
+  4-slot rack with no ACE unit and only PLA are accepted. Without `filament_mapping` the printer loads slot 0 by itself.
 - **Uploads and starts work only with files in the root** of the internal storage. The `filepath` value needed to
   start a file in a subfolder (for example `/test_model`) is not verified, so `start_print` refuses folders.
 - **Only plain `.gcode` was printed.** A `.gcode.3mf` can be uploaded but the printer stores it as `.gcode`, and starting one is not verified.
