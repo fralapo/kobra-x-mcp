@@ -43,7 +43,7 @@ Last checked against a real printer on **2026-12-01**, Kobra X firmware **2.0.2.
 | Actions | Light, temperatures, home, jog, motors off, fan, print speed mode, file upload, start, pause, resume, stop |
 | Confirmation | `ask` (default): you approve each physical action. `auto`: opt-in, no prompt |
 | Always enforced | Strict `confirm=true`, temperature and movement limits, state checks, no retries |
-| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z, motors off, upload, start (one complete print) and speed mode. Not yet: pause, resume, stop, filament mapping |
+| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z, motors off, upload, start (one complete print), speed mode, pause, resume, stop, and a single-colour start mapped to a chosen rack slot. Not yet: a multi-colour print |
 | License | MIT |
 
 ## Contents
@@ -103,6 +103,7 @@ These are examples of requests a connected assistant can turn into tool calls:
 - "Heat the nozzle to 200 °C." (only while idle, up to 260 °C)
 - "Home the axes, then raise Z by 5 mm."
 - "Upload `bracket.gcode` and start it." (plain G-code in the storage root; no filament mapping)
+- "Start `bracket.gcode` with the red PLA in slot 3." (filament mapping, see [Filament mapping](#filament-mapping))
 - "Switch the current print to sport speed." (`set_print_speed`, only while printing)
 - "Pause the print." / "Stop the print."
 - "Upload `bracket.gcode` and show me the exact message you would send first." (`dry_run`)
@@ -224,12 +225,12 @@ with `dry_run`; that is not counted as verification here.
 | `set_fan` | **physical action** | part cooling fan 0-100 % | yes: 30 % observed in the status, then 0 % |
 | `set_print_speed` | **physical action** | speed mode of the print in progress: 1 quiet, 2 standard, 3 sport (`print/update` on the `web` channel), only while printing | yes, once: mode 3 accepted (`updated`, code 200) and read back as 3 after about 8 s |
 | `upload_file` | **action** | uploads a local `.gcode`/`.3mf` (up to 300 MB, never overwrites) | yes, once: a plain `.gcode` from OrcaSlicer was accepted. A `.gcode.3mf` is accepted too but the printer unpacks it and stores it as `.gcode`, over any file with that name, so the server checks both names. Starting a `.gcode.3mf` is not verified |
-| `start_print` | **physical action** | starts a file from the storage root with `use_ams=false` (no filament mapping) | yes, once: the print started and completed; the printer loaded slot 0 by itself |
+| `start_print` | **physical action** | starts a file from the storage root. Without `filament_mapping`: `use_ams=false`. With it: `use_ams=true` and the chosen rack slot for each filament of the file (see [Filament mapping](#filament-mapping)) | without mapping: yes, once, the print completed and the printer loaded slot 0 by itself. With mapping: yes, once, one filament mapped to slot 3, the printer fed slot 3 and completed the print. Two or more filaments: not verified |
 | `pause_print` | **physical action** | pause | yes, once: `pausing`/10401, state `paused`, the head parks and stays still for 67 s |
 | `resume_print` | **physical action** | resume | yes, once: `resuming`/200, then the nozzle reheats (about 100 s) and the print goes on to the end |
 | `stop_print` | **physical action** | cancels the print (irreversible) | yes, several times: `stopping`/10601, free again in about 2 s during heating and in about 26 s from a pause; a second stop sent while stopping is accepted too |
 
-Acceptance test of 2026-12-01: stop during heating, pause, a 67 s pause, resume and a natural end (a 30×30×4 mm test piece, 20 layers) all worked on a real printer. Not verified: a stop while the print is moving, a pause longer than a few minutes, and the filament mapping. The printer lowers the nozzle target to 140 °C by itself during a pause, so a resume is not instant.
+Acceptance test of 2026-12-01: stop during heating, pause, a 67 s pause, resume and a natural end (a 30×30×4 mm test piece, 20 layers) all worked on a real printer. Not verified: a stop while the print is moving and a pause longer than a few minutes. The printer lowers the nozzle target to 140 °C by itself during a pause, so a resume is not instant.
 
 ### First real print
 
@@ -238,8 +239,7 @@ On 2026-12-01 this server printed a file on a real Kobra X (firmware 2.0.2.8, mo
 - **File.** Two complete sets (6 parts) of a downloaded model, sliced with OrcaSlicer (Kobra X profile, PLA) and
   exported as plain G-code (`.gcode`, not `.gcode.3mf`).
 - **Upload and start.** `upload_file` was accepted. `start_print` with `use_ams=false` and no filament mapping was
-  accepted; with the 4-slot rack mounted, the printer loaded slot 0 (the first PLA slot) by itself. The slot, and so
-  the colour, cannot be chosen, because mapping is not implemented.
+  accepted; with the 4-slot rack mounted, the printer loaded slot 0 (the first PLA slot) by itself.
 - **Preparation** took about 5.5 minutes: heating, purge, leveling, Z offset calibration and a frequency sweep.
 - **Print.** About 83 minutes, no errors in 220 status reads, maximum nozzle 216 °C and bed 63 °C. The owner reported
   the result as perfect.
@@ -252,6 +252,56 @@ On 2026-12-01 this server printed a file on a real Kobra X (firmware 2.0.2.8, mo
 
 The human confirmation through elicitation was verified in an interactive Claude Code session: the dialog appeared
 and the action ran only after it was accepted. It has not been verified in other MCP clients.
+
+### Filament mapping
+
+`start_print` takes an optional `filament_mapping`: one entry for each filament of the file, saying which slot of the
+4-slot rack feeds it.
+
+```json
+{"filename": "bracket.gcode", "filament_mapping": [{"filament": 0, "slot": 3, "material": "PLA", "color": "#e10600"}]}
+```
+
+- `filament` is the tool number in the G-code (`T0` is 0). The entries must name the filaments 0 to n-1, each once.
+- `slot` is the slot index 0-3 that `get_filaments` reports for the rack (box id `-1`). A slot may feed one filament.
+- `material` and `color` are optional checks: the start is refused if the slot holds something else.
+- The server reads the rack right before the start and refuses a slot that does not exist, is not loaded (status other
+  than 5), holds a material other than PLA, or has no colour. It also refuses when no rack is reported or when an ACE
+  unit is reported, because the slot numbering with an ACE is not verified.
+- The confirmation (and `dry_run`) shows the table `filament 0 (T0) -> slot 3: PLA #e10600`. If the rack changes
+  after the confirmation, nothing is sent.
+- The server cannot read the file. Name every filament the G-code uses: what the printer does with a filament that has
+  no entry is not known.
+- Without `filament_mapping` the message is the same as before (`use_ams=false`, empty mapping).
+
+What is sent, in `ams_settings` of `print/start`:
+
+```json
+{"use_ams": true, "ams_box_mapping": [
+  {"paint_index": 0, "ams_index": 3, "paint_color": [225, 6, 0, 255], "ams_color": [225, 6, 0, 255], "material_type": "PLA"}]}
+```
+
+`paint_index` is the filament of the file and `ams_index` the rack slot. Both colours are the slot's colour as the
+printer reports it, with alpha 255.
+
+| Point | Source | State |
+|---|---|---|
+| Entry fields `paint_index`, `ams_index`, `paint_color`, `ams_color`, `material_type` | kobracontrol `docs/protocol.md` and `ace.py`, Kobralink `types.ts`, Rinkhals `mqtt.md`, anycubic-lan `PROTOCOL.md` | read in four sources; accepted by the Kobra X |
+| Colours as `[r, g, b, a]` | kobracontrol, Kobralink, Rinkhals. The anycubic-lan example (a Kobra S1) uses `[r, g, b]` | the sources differ; `[r, g, b, 255]` was accepted by the Kobra X. `[r, g, b]` was not tried |
+| `ams_index` with the rack only (no ACE): the slot index 0-3 | kobracontrol and Kobralink agree | verified for slot 3 |
+| `ams_index` with an ACE: rack 0-2, ACE `4 + unit * 4 + slot` | kobracontrol, Kobralink; anycubic-lan does not know | not verified, so refused |
+
+Test of 2026-12-01 on a real Kobra X (firmware 2.0.2.8, rack only, four PLA spools entered by hand): the 30×30×4 mm
+test piece, a plain single-filament `.gcode` from OrcaSlicer, started with `[{"filament": 0, "slot": 3}]`.
+
+- The printer accepted the start and reported `extfilbox_filament_feeding` and `nozzle_purging` with `channel_no` 4
+  (channels count from 1), `current_filament` `"0-3"` and `loaded_slot` 3. `get_filaments` read active slot 3 in all
+  19 logged reads with the job state `printing`.
+- The print ran its 20 layers and finished in about 10 minutes from the start, with no errors.
+- The slot was read from the printer's reports. Nobody looked at the colour of the piece.
+
+Not verified: a file with two or more filaments (a colour change), slots 0, 1 and 2 through the mapping, a mapping
+with fewer entries than the file has filaments, an ACE unit, and a `.gcode.3mf`.
 
 ## Safety model
 
@@ -343,9 +393,10 @@ Limits enforced in code and covered by the tests:
 
 - **No raw G-code.** The LAN protocol has no command for arbitrary G-code, and this server does not expose one.
   There are also no tools for the Z offset, free extrusion, firmware updates, or filament drying.
-- **Filament mapping is not implemented.** `start_print` sends `use_ams=false`. In the one real print the printer then
-  loaded slot 0 by itself, so **you cannot choose the slot or the colour**. The sources disagree on the `ams_index`
-  numbering, and no print was made with mapping.
+- **Filament mapping is verified for one filament only.** With `filament_mapping`, `start_print` chooses the rack
+  slot; one single-colour print mapped to slot 3 was made. **A multi-colour print was not made**: the message can carry
+  several entries, but a colour change was never run through this server. Only the 4-slot rack with no ACE unit and
+  only PLA are accepted. Without `filament_mapping` the printer loads slot 0 by itself.
 - **Uploads and starts work only with files in the root** of the internal storage. The `filepath` value needed to
   start a file in a subfolder (for example `/test_model`) is not verified, so `start_print` refuses folders.
 - **Only plain `.gcode` was printed.** A `.gcode.3mf` can be uploaded but the printer stores it as `.gcode`, and starting one is not verified.
@@ -404,9 +455,16 @@ printers are outside the scope of this project.
 
 Yes, verified once. On 2026-12-01 the server uploaded a plain `.gcode` sliced with OrcaSlicer, started it, and the
 Kobra X completed an 83-minute print with no errors (see [First real print](#first-real-print)). It starts only files
-in the root of the printer's storage and does not map filaments (`use_ams=false`): the printer loaded slot 0 by
-itself, so you cannot choose the colour. starting a `.gcode.3mf` is not verified. `pause_print`, `resume_print` and `stop_print` were tested on a
+in the root of the printer's storage. Without `filament_mapping` the printer loaded slot 0 by itself. Starting a
+`.gcode.3mf` is not verified. `pause_print`, `resume_print` and `stop_print` were tested on a
 real print on 2026-12-01 (see the tools table).
+
+### Can it choose the filament or print in several colours?
+
+It can choose the slot for a single-colour print: pass `filament_mapping` to `start_print`, for example
+`[{"filament": 0, "slot": 3}]`. That was verified once on 2026-12-01: the printer fed slot 3 and completed the print.
+A print with several colours was not made through this server, so treat it as untested. See
+[Filament mapping](#filament-mapping).
 
 ### Can it change the print speed?
 
@@ -525,6 +583,11 @@ Observations on firmware 2.0.2.8:
 - **LAN prints** have `task_id` -1.
 - With `use_ams=false` and the rack mounted, the printer loads slot 0 by itself. The active slot reads 0 only at times
   (loading, purge); otherwise it stays `unknown`.
+- With `use_ams=true` and one filament mapped to slot 3, `loaded_slot` read 3 during the first feed and purge, -1
+  during leveling and calibration (the filament is retracted), 3 again for the whole print, and -1 after the end.
+  `print` reports carried `channel_no` 4 (counted from 1) and an `extfilbox` report `current_filament` `"0-3"`.
+- During that print, `print` reports with action `getSliceParam` were seen: they list the filaments the printer read
+  from the file (`paint_infos` with `paint_index`, `paint_color`, `material_type`) and `ams_settings.use_ams` true.
 - Preparation phases seen in the job state during the first print: `nozzle_heating`, `extfilbox_filament_feeding`,
   `nozzle_purging`, `nozzle_wiping`, `nozzle_cooling`, `auto_leveling`, `z_offset_calibrating`, `frequency_sweeping`,
   then `printing` and `nozzle_cooling_off`.
