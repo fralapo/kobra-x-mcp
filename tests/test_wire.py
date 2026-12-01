@@ -147,7 +147,7 @@ class SingleExitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.printer.published, [])
 
     async def test_unused_channels_are_gone(self) -> None:
-        for kind, action in (("print", "update"), ("multiColorBox", "setInfo"), ("gcode", "send")):
+        for kind, action in (("multiColorBox", "setInfo"), ("gcode", "send")):
             with self.assertRaises(server.Refused):
                 server.topic_for(kind, action, MODEL_ID, DEVICE_ID)
         used = {(p.kind, p.action) for p in (
@@ -156,7 +156,11 @@ class SingleExitTests(unittest.IsolatedAsyncioTestCase):
             server.Plan("fan", "setSpeed", {}, "", check=""), server.Plan("print", "start", {}, "", check=""),
             server.Plan("print", "pause", {}, "", check=""), server.Plan("print", "resume", {}, "", check=""),
             server.Plan("print", "stop", {}, "", check=""),
+            server.Plan("print", "update", {}, "", check=""),  # speed mode only (set_print_speed)
         )} | {("file", "listLocal")}
+        self.assertEqual(server.COMMAND_CHANNEL[("print", "update")], "web")
+        # print/update carries only print_speed_mode: no temperature goes through it.
+        self.assertEqual(server.speed_mode_data("-1", 3), {"taskid": "-1", "settings": {"print_speed_mode": 3}})
         self.assertEqual(set(server.COMMAND_CHANNEL), used)
 
 

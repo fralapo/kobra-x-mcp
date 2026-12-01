@@ -59,6 +59,10 @@ class Scenario:
     #: False: as observed once on the real Kobra X, the light always turns on at 100%.
     light_keeps_brightness: bool = True
     fan_pct: int = 0
+    speed_mode: int = 2
+    #: False: the printer ignores ``print/update`` (the mode read back does not change).
+    speed_mode_applies: bool = True
+    speed_mode_delay: float = 0.0
     position: dict[str, float] = field(default_factory=lambda: {"x": 10.0, "y": 20.0, "z": 30.0})
     printer_homed: bool = False
     files: list[dict[str, Any]] = field(
@@ -83,6 +87,7 @@ class Scenario:
                 "data": {
                     "state": self.info_state,
                     "project": self.project,
+                    "print_speed_mode": self.speed_mode,
                     "printerName": "Spy",
                     "version": "2.0.2.8",
                     "urls": {"fileUploadurl": self.upload_url} if self.upload_url else {},
@@ -154,6 +159,12 @@ class Scenario:
             self.project = None
             self.info_state = "free"
             return [(0.0, rep(state="stoped", code=self.stop_code))]
+        if (kind, action) == ("print", "update"):
+            if self.speed_mode_applies:
+                # Like the real Kobra X: it answers "updated" 200 at once, the value in ``info`` changes later.
+                asyncio.get_running_loop().call_later(
+                    self.speed_mode_delay, setattr, self, "speed_mode", data["settings"]["print_speed_mode"])
+            return [(0.0, rep(state="updated"))]
         if (kind, action) in (("print", "pause"), ("print", "resume")):
             return [(0.0, rep())]
         return []

@@ -36,6 +36,7 @@ def _fast() -> None:
     server.HOME_WAIT = 2.0
     server.JOG_WAIT = 1.0
     server.START_WAIT = 1.0
+    server.SPEED_READBACK_PAUSE = 0.05
 
 
 class Session:
@@ -469,6 +470,74 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.scenario.project = {"task_id": 5, "filename": "cube.gcode", "state": "printing"}
         _r, data, _ = await call("pause_print", {"confirm": True})
         self.assertEqual(data["outcome"], "accepted", data)
+
+    # -- speed mode -------------------------------------------------------------
+
+    def _printing(self) -> None:
+        self.scenario.info_state = "busy"
+        self.scenario.project = {"task_id": -1, "filename": "cube.gcode", "state": "printing"}
+
+    async def test_speed_requires_printing(self) -> None:
+        _r, data, _ = await call("set_print_speed", {"mode": 3, "confirm": True})
+        self.assertIn("refused", data)
+        self.assertEqual(self.printer.actions(), [])
+
+    async def test_speed_only_1_2_3_and_strict(self) -> None:
+        self._printing()
+        for bad in (0, 4, -1, 100):
+            _r, data, _ = await call("set_print_speed", {"mode": bad, "confirm": True})
+            self.assertIn("refused", data, (bad, data))
+        for bad in ("3", 3.0, True, None):
+            result, data, _ = await call("set_print_speed", {"mode": bad, "confirm": True})
+            self.assertTrue(result.is_error, (bad, data))
+        self.assertEqual(self.printer.actions(), [])
+
+    async def test_speed_dry_run_shows_web_channel(self) -> None:
+        self._printing()
+        _r, data, asked = await call("set_print_speed", {"mode": 3, "dry_run": True})
+        self.assertTrue(data["dry_run"])
+        self.assertTrue(data["topic"].endswith(f"/web/printer/{MODEL_ID}/<deviceId>/print"), data["topic"])
+        self.assertEqual(data["message"]["action"], "update")
+        self.assertEqual(data["message"]["data"], {"taskid": "-1", "settings": {"print_speed_mode": 3}})
+        self.assertEqual(asked, [])
+        self.assertEqual(self.printer.actions(), [])
+
+    async def test_speed_verified_by_reading(self) -> None:
+        self._printing()
+        _r, data, asked = await call("set_print_speed", {"mode": 3, "confirm": True})
+        self.assertEqual(data["outcome"], "accepted", data)
+        self.assertTrue(data["verified_by_readback"], data)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(self.printer.actions()), 1)  # no retry
+        self.assertEqual(self.printer.actions()[0][1]["data"], {"taskid": "-1", "settings": {"print_speed_mode": 3}})
+        self.assertEqual(self.scenario.speed_mode, 3)
+
+    async def test_speed_applied_late_is_still_accepted(self) -> None:
+        """Real Kobra X: "updated" 200 at once, but ``info`` shows the new mode only a few seconds later."""
+        self._printing()
+        server.SPEED_READBACK_PAUSE = 0.2
+        self.scenario.speed_mode_delay = 0.7
+        _r, data, _ = await call("set_print_speed", {"mode": 3, "confirm": True})
+        self.assertEqual(data["outcome"], "accepted", data)
+        self.assertTrue(data["verified_by_readback"], data)
+        self.assertEqual(len(self.printer.actions()), 1)
+
+    async def test_speed_ignored_by_printer_is_uncertain(self) -> None:
+        self._printing()
+        server.SPEED_READBACK_PAUSE = 0.05
+        self.scenario.speed_mode_applies = False
+        _r, data, _ = await call("set_print_speed", {"mode": 3, "confirm": True})
+        self.assertEqual(data["outcome"], "uncertain", data)
+        self.assertEqual(data["read_back_value"], {"speed_mode": 2})
+        self.assertEqual(len(self.printer.actions()), 1)
+
+    async def test_speed_without_confirm_or_declined(self) -> None:
+        self._printing()
+        _r, data, _ = await call("set_print_speed", {"mode": 3})
+        self.assertFalse(data["executed"])
+        _r, data, _ = await call("set_print_speed", {"mode": 3, "confirm": True}, answer="decline")
+        self.assertFalse(data.get("executed", True))
+        self.assertEqual(self.printer.actions(), [])
 
     # -- start --------------------------------------------------------------------
 

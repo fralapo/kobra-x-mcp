@@ -6,8 +6,9 @@ Key facts:
 
 - Tested only on the Anycubic Kobra X, firmware 2.0.2.8 (model id 20030), on 2026-12-01. Other models are untested.
 - Read-only tools: status, temperatures, current job, stored files, filament slots, device info.
-- Physical actions: light, temperatures, home, jog, motors off, fan, file upload, start, pause, resume, stop.
-- Verified on a real printer: reads, light, fan, temperatures, home, jog on X, Y and Z, and motors off. Not yet verified on hardware: upload, start, pause, resume and stop.
+- Physical actions: light, temperatures, home, jog, motors off, fan, print speed mode (1 quiet, 2 standard, 3 sport, only while printing), file upload, start, pause, resume, stop.
+- Verified on a real printer: reads, light, fan, temperatures, home, jog on X, Y and Z, and motors off. One complete print on 2026-12-01: upload of a plain `.gcode` from OrcaSlicer, start with `use_ams=false` (the printer loaded slot 0 by itself), about 83 minutes with no errors, and a speed mode change to sport read back after about 8 seconds. Not yet verified on hardware: pause, resume, stop, filament mapping and `.gcode.3mf` files.
+- Filament mapping is not implemented, so the slot and colour cannot be chosen.
 - Safety: strict `confirm=true`, limits (nozzle at most 260 °C, bed at most 100 °C, jog 1-10 mm, Z only upwards), a fresh state check right before sending, no retries.
 - Confirmation: `KOBRA_CONFIRM_MODE=ask` (default) asks the user to confirm each physical action through MCP elicitation and refuses if the client cannot ask; `auto` is an opt-in mode with no prompt.
 - Not supported: raw G-code, remote access, the Anycubic cloud, other printer models.

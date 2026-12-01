@@ -7,7 +7,8 @@ Please report security issues **privately** through GitHub's
 repository. Do not open a public issue for a vulnerability.
 
 Useful reports include, for example: a way to make a physical action run without `confirm=true` and the human
-confirmation, a way around the limits (temperature, jog distance, Z direction, idle-only checks), a leak of
+confirmation, a way around the limits (temperature, jog distance, Z direction, idle-only checks, speed mode only 1-3
+and only while printing), a leak of
 credentials, the upload token or the device id, or a way to make the server talk to a host other than `KOBRA_HOST`.
 
 Please include the version (commit), the MCP client used, the steps to reproduce and, if possible, a test that uses

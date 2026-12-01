@@ -13,7 +13,7 @@ It talks to the printer in **LAN mode** (MQTT over TLS on port 9883, HTTP on por
 connects only to the printer address you give it. No Anycubic account and no cloud are involved.
 
 You can ask your assistant things like "is the printer idle?", "what temperature is the nozzle?", "home the axes",
-"turn the light off" or "upload this file and start it". Reading is always available. Anything that heats, moves or
+"turn the light off", "upload this file and start it" or "switch the print to sport speed". Reading is always available. Anything that heats, moves or
 starts the machine needs `confirm=true` and, by default, a confirmation from you.
 
 Last checked against a real printer on **2026-12-01**, Kobra X firmware **2.0.2.8** (model id 20030).
@@ -40,10 +40,10 @@ Last checked against a real printer on **2026-12-01**, Kobra X firmware **2.0.2.
 | Connection | Printer LAN mode: MQTT over TLS (9883) and HTTP (18910). No cloud, no account |
 | Tested on | Kobra X, firmware 2.0.2.8, model id 20030. Other models are untested |
 | Reads | Status, temperatures, current job, stored files, filament slots, device info |
-| Actions | Light, temperatures, home, jog, motors off, fan, file upload, start, pause, resume, stop |
+| Actions | Light, temperatures, home, jog, motors off, fan, print speed mode, file upload, start, pause, resume, stop |
 | Confirmation | `ask` (default): you approve each physical action. `auto`: opt-in, no prompt |
 | Always enforced | Strict `confirm=true`, temperature and movement limits, state checks, no retries |
-| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z and motors off. Not yet: start, pause, resume, stop, upload |
+| Verified on a real printer | Reads, light, fan, temperatures, home, jog on X/Y/Z, motors off, upload, start (one complete print) and speed mode. Not yet: pause, resume, stop, filament mapping |
 | License | MIT |
 
 ## Contents
@@ -102,6 +102,8 @@ These are examples of requests a connected assistant can turn into tool calls:
 - "Turn the light off." / "Set the part fan to 30 %."
 - "Heat the nozzle to 200 °C." (only while idle, up to 260 °C)
 - "Home the axes, then raise Z by 5 mm."
+- "Upload `bracket.gcode` and start it." (plain G-code in the storage root; no filament mapping)
+- "Switch the current print to sport speed." (`set_print_speed`, only while printing)
 - "Pause the print." / "Stop the print."
 - "Upload `bracket.gcode` and show me the exact message you would send first." (`dry_run`)
 
@@ -192,15 +194,19 @@ Every other safeguard stays on in `auto` mode: the strict `confirm=true` boolean
 bed at most 100 °C, jog at most 10 mm, Z only upwards), the state checks (idle only, home before jogging), the recheck
 of the plan inside the action lock right before sending, no retries, and `dry_run`.
 
-`auto` mode has been tested only against the in-memory fake printer. Every real-printer result in the table below was
-obtained in `ask` mode.
+The first real print (upload, start and speed mode, 2026-12-01) was run through this server in `auto` mode, in a
+supervised session. The earlier real-printer results for the light, fan, temperatures, home, jog and motors
+off were obtained in `ask` mode. Everything else about `auto` mode has been tested only against the in-memory fake
+printer.
 
 ## Tools
 
-"Verified" means that the behaviour was observed on a real Kobra X running firmware 2.0.2.8 (model id 20030). The
-physical actions marked "yes" were run on 2026-12-01 on an idle printer, through this server in `ask` mode, with a
-person confirming each action in an interactive Claude Code session. Every action has also been tested against the
-in-memory fake printer and with `dry_run`; that is not counted as verification here.
+"Verified" means that the behaviour was observed on a real Kobra X running firmware 2.0.2.8 (model id 20030), on
+2026-12-01. The light, temperature, home, jog, motors off and fan results come from an idle printer, through this
+server in `ask` mode, with a person confirming each action in an interactive Claude Code session. The upload, start
+and speed mode results come from one complete print run through this server in `auto` mode (see
+[First real print](#first-real-print)). Every action has also been tested against the in-memory fake printer and
+with `dry_run`; that is not counted as verification here.
 
 | Tool | Kind | What it does | Verified on Kobra X fw 2.0.2.8 |
 |---|---|---|---|
@@ -216,15 +222,33 @@ in-memory fake printer and with `dry_run`; that is not counted as verification h
 | `jog_axis` | **physical action** | 1-10 mm, only after a home in this session; Z only upwards | yes, on X, Y and Z: Z +5 mm (8 → 13), X +5 mm (120 → 125, Y unchanged), Y +5 mm (120 → 125), then X −5 and Y −5 back. Axis codes confirmed: 1 = X, 2 = Y, 3 = Z |
 | `motors_off` | **physical action** | turns the stepper motors off (homing must be redone) | yes: accepted; the homed flag was reset |
 | `set_fan` | **physical action** | part cooling fan 0-100 % | yes: 30 % observed in the status, then 0 % |
-| `upload_file` | **action** | uploads a local `.gcode`/`.3mf` (up to 300 MB, never overwrites) | no: confirmed only by an external source |
-| `start_print` | **physical action** | starts a file from the storage root with `use_ams=false` (no filament mapping) | no |
+| `set_print_speed` | **physical action** | speed mode of the print in progress: 1 quiet, 2 standard, 3 sport (`print/update` on the `web` channel), only while printing | yes, once: mode 3 accepted (`updated`, code 200) and read back as 3 after about 8 s |
+| `upload_file` | **action** | uploads a local `.gcode`/`.3mf` (up to 300 MB, never overwrites) | yes, once: a plain `.gcode` from OrcaSlicer was accepted. `.gcode.3mf` is not verified |
+| `start_print` | **physical action** | starts a file from the storage root with `use_ams=false` (no filament mapping) | yes, once: the print started and completed; the printer loaded slot 0 by itself |
 | `pause_print` | **physical action** | pause | no |
 | `resume_print` | **physical action** | resume | no |
 | `stop_print` | **physical action** | cancels the print (irreversible) | no |
 
-"External source" (applies to `upload_file`): the behaviour was reported working on a Kobra X with firmware 2.0.2.8 by
-the kobracontrol project's documentation, not by this server. `pause_print`, `resume_print`, `stop_print`,
-`start_print` and `upload_file` were not verified because no print was started during the tests.
+`pause_print`, `resume_print` and `stop_print` were not verified: the one real print ran to the end without them.
+
+### First real print
+
+On 2026-12-01 this server printed a file on a real Kobra X (firmware 2.0.2.8, model id 20030), running in `auto` mode:
+
+- **File.** Two complete sets (6 parts) of a downloaded model, sliced with OrcaSlicer (Kobra X profile, PLA) and
+  exported as plain G-code (`.gcode`, not `.gcode.3mf`).
+- **Upload and start.** `upload_file` was accepted. `start_print` with `use_ams=false` and no filament mapping was
+  accepted; with the 4-slot rack mounted, the printer loaded slot 0 (the first PLA slot) by itself. The slot, and so
+  the colour, cannot be chosen, because mapping is not implemented.
+- **Preparation** took about 5.5 minutes: heating, purge, leveling, Z offset calibration and a frequency sweep.
+- **Print.** About 83 minutes, no errors in 220 status reads, maximum nozzle 216 °C and bed 63 °C. The owner reported
+  the result as perfect.
+- **Speed mode.** `set_print_speed` with mode 3 (sport) sent `print/update` with `print_speed_mode: 3` on the `web`
+  channel. The printer answered `updated` with code 200 and the value read back as 3 after about 8 seconds; the
+  mode went back to 2 after the print ended. At that moment the server's readback was too short and the call returned
+  `uncertain`; the readback was then made longer (up to 7 reads, 2 s apart), and that change is tested only against
+  the fake printer. The estimated total time dropped by about 5 minutes after the change, a gain that cannot be
+  separated from the slicer's estimation error (there was no comparison print).
 
 The human confirmation through elicitation was verified in an interactive Claude Code session: the dialog appeared
 and the action ran only after it was accepted. It has not been verified in other MCP clients.
@@ -251,6 +275,8 @@ Limits enforced in code and covered by the tests:
   same session**.
 - Home, jog, motors off, temperatures, upload and start are allowed **only while the printer is idle**. Before acting
   the server reads the state again and refuses if it is unknown or unsuitable.
+- **Speed mode** is allowed **only while a print is running** (not paused), with mode 1, 2 or 3 as a real integer,
+  and is sent with that print's taskid.
 - **Stop** is the exception: it uses the known taskid or `"-1"`, refuses only when the printer is clearly idle, and
   does **not** wait for the action lock, so it can interrupt a running home or upload.
 - **One physical action at a time.** No action is ever **retried**. **An action never opens a connection**: if the
@@ -273,7 +299,8 @@ Limits enforced in code and covered by the tests:
 - **Late replies.** A report carrying the msgid of one of this server's commands counts only for that command. On
   firmware 2.0.2.8, however, reports carry a msgid made up by the printer (only the ack on `/response` echoes ours),
   so an old reply cannot always be told apart. That is why the readback has the final word.
-- **Readback.** Temperatures, fan and light are verified by reading the values back (up to 3 readbacks). If the
+- **Readback.** Temperatures, fan, light and speed mode are verified by reading the values back (up to 3 readbacks,
+  0.5 s apart; for the speed mode up to 7, 2 s apart, because the Kobra X updates it a few seconds after replying). If the
   requested value is read back and it was different before, the effect is proven and the outcome becomes `accepted`
   even without a direct reply. If the value read back differs from the requested one, an `accepted` becomes
   `uncertain` (`read_back_value` shows what is there). If the value was already equal before the command, the readback
@@ -315,12 +342,15 @@ Limits enforced in code and covered by the tests:
 ## Limitations
 
 - **No raw G-code.** The LAN protocol has no command for arbitrary G-code, and this server does not expose one.
-  There are also no tools for the Z offset, free extrusion, firmware updates, filament mapping or drying, or the
-  print speed.
+  There are also no tools for the Z offset, free extrusion, firmware updates, or filament drying.
+- **Filament mapping is not implemented.** `start_print` sends `use_ams=false`. In the one real print the printer then
+  loaded slot 0 by itself, so **you cannot choose the slot or the colour**. The sources disagree on the `ams_index`
+  numbering, and no print was made with mapping.
 - **Uploads and starts work only with files in the root** of the internal storage. The `filepath` value needed to
   start a file in a subfolder (for example `/test_model`) is not verified, so `start_print` refuses folders.
-- **`start_print` sends `use_ams=false`** (no filament mapping). Its behaviour with the 4-slot rack on the toolhead is
-  **not verified**: the sources disagree on the `ams_index` numbering and no test print was made with mapping.
+- **Only plain `.gcode` was printed.** `.gcode.3mf` files can be uploaded, but starting one is not verified.
+- **Speed mode only while printing.** `set_print_speed` accepts only 1, 2 or 3 and refuses when no print is running.
+  The printer resets the mode to 2 at the end of a print.
 - **TLS without certificate verification.** The printer's MQTT broker uses a self-signed certificate that differs
   from printer to printer; both the `anycubic-lan` library and `kobra_own.py` accept it without verification
   (`CERT_NONE`). The link is encrypted but not authenticated: someone on the local network able to impersonate the
@@ -329,9 +359,9 @@ Limits enforced in code and covered by the tests:
   use plain HTTP, as the LAN protocol requires. **Use it only on a network you trust.**
 - **Axis codes.** One source swaps the X and Y codes of `axis/move`. The map in the `AXIS_CODES` constant
   (1 = X, 2 = Y, 3 = Z) was confirmed on firmware 2.0.2.8 by reading the position after real jogs on each axis.
-- **Readback can lag behind.** For some actions (fan, temperature) the immediate readback returned
-  `verified_by_readback: false` although the state did change a few seconds later: the first status read can be
-  stale. The outcome is still reported from the printer's reply. Read the state again before drawing conclusions.
+- **Readback can lag behind.** For some actions (fan, temperature, speed mode) the immediate readback returned
+  `verified_by_readback: false` although the state did change a few seconds later: the first status read after a
+  command can be stale. The outcome is still reported from the printer's reply. Read the state again before drawing conclusions.
 - **Temperature overshoot.** While heating to a 40 °C target, the nozzle went a few degrees past the target.
 - **Light brightness.** On the Kobra X the light was once reported at 100% after a request for 5%. If that happens
   again, `set_light` with a brightness other than 100 returns `uncertain`.
@@ -343,7 +373,7 @@ Limits enforced in code and covered by the tests:
 ### Can Claude control an Anycubic Kobra X?
 
 Yes, through this MCP server. Claude Code is the client it was tested with. The server exposes the printer as tools
-(status, temperatures, files, light, fan, home, jog, upload, start, pause, resume, stop). Any other MCP client that
+(status, temperatures, files, light, fan, home, jog, upload, start, speed mode, pause, resume, stop). Any other MCP client that
 supports stdio can use the read-only tools, and the actions too if it supports form elicitation.
 
 ### Does it need the Anycubic cloud or an Anycubic account?
@@ -372,9 +402,17 @@ printers are outside the scope of this project.
 
 ### Can it print a file?
 
-The code to upload a file and start it exists, with tests against a fake printer, but it has not been verified on a real
-printer yet. It starts only files in the root of the printer's storage and does not map filaments (`use_ams=false`).
-Treat `upload_file`, `start_print`, `pause_print`, `resume_print` and `stop_print` as untested on hardware.
+Yes, verified once. On 2026-12-01 the server uploaded a plain `.gcode` sliced with OrcaSlicer, started it, and the
+Kobra X completed an 83-minute print with no errors (see [First real print](#first-real-print)). It starts only files
+in the root of the printer's storage and does not map filaments (`use_ams=false`): the printer loaded slot 0 by
+itself, so you cannot choose the colour. `.gcode.3mf` files are not verified. `pause_print`, `resume_print` and
+`stop_print` are still untested on hardware.
+
+### Can it change the print speed?
+
+Yes, while a print is running. `set_print_speed` sets the speed mode: 1 quiet, 2 standard, 3 sport. On a real Kobra X
+mode 3 was accepted and read back after about 8 seconds, and the printer went back to mode 2 when the print ended. The
+time gained (about 5 minutes on an 83-minute print) could not be separated from the slicer's estimation error.
 
 ### Can it send raw G-code?
 
@@ -446,7 +484,7 @@ The tests never touch a real printer. They use:
 
 | File | What it covers |
 |---|---|
-| `test_server.py` | validation, barriers (confirm, elicitation, strict types), actions, elicitation over stdio |
+| `test_server.py` | validation, barriers (confirm, elicitation, strict types), actions (speed mode included: only while printing, only 1-3, late readback), elicitation over stdio |
 | `test_confirm_mode.py` | `KOBRA_CONFIRM_MODE`: `auto` skips the prompt but keeps `confirm=true`, strict types, limits, state checks and `dry_run`; `ask` unchanged; the internal marker cannot be forged; parsing of the variable |
 | `test_regressions.py` | recheck inside the lock, no reconnection from actions, home invalidation, signature, late replies, start window |
 | `test_upload.py` | single-pass digest, changed file, reply in pieces, redirects, truncated listing |
@@ -462,10 +500,10 @@ Topics have the form `anycubic/anycubicCloud/v1/{slicer|web}/printer/<modelId>/<
 `COMMAND_CHANNEL` table in `server.py` fixes the channel of each command:
 
 - `slicer`: axes, fan and print (start/pause/resume/stop), as in the sources tested on the Kobra X;
-- `web`: `tempature/set` (sic, the protocol's spelling), the light (observed accepted) and the file listing.
+- `web`: `tempature/set` (sic, the protocol's spelling), the light (observed accepted), `print/update` (speed mode
+  only, observed accepted) and the file listing.
 
-A command missing from the table is refused. `print/update` and `multiColorBox/setInfo` are not in it because no tool
-uses them. The read queries are those of the `anycubic-lan` library (`web` channel), in the same form.
+A command missing from the table is refused. `multiColorBox/setInfo` is not in it because no tool uses it. The read queries are those of the `anycubic-lan` library (`web` channel), in the same form.
 
 **Exits towards the printer.** MQTT has a single exit, `_Client.publish_wire`: commands, the file listing and the
 library's read queries (`query_all` and the automatic queries after each connection) all go through it. The library's
@@ -485,6 +523,13 @@ Observations on firmware 2.0.2.8:
 - The **filament** report showed only the 4-slot rack on the toolhead (box id `-1`). In some reads `loaded_slot` was
   -1 with every slot at status 5: in that case the active slot is reported as `unknown`.
 - **LAN prints** have `task_id` -1.
+- With `use_ams=false` and the rack mounted, the printer loads slot 0 by itself. The active slot reads 0 only at times
+  (loading, purge); otherwise it stays `unknown`.
+- Preparation phases seen in the job state during the first print: `nozzle_heating`, `extfilbox_filament_feeding`,
+  `nozzle_purging`, `nozzle_wiping`, `nozzle_cooling`, `auto_leveling`, `z_offset_calibrating`, `frequency_sweeping`,
+  then `printing` and `nozzle_cooling_off`.
+- `print/update` with `settings.print_speed_mode` answers `updated` (code 200) at once; `print_speed_mode` in `info`
+  changes a few seconds later.
 - A `print/start` with `filepath` set to `"/<name>"` ends with error 10111. The server sends the folder `"/"`.
 - Reports carry a msgid made up by the printer. Only the ack on `/response` echoes the msgid that was sent.
 

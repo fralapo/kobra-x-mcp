@@ -109,6 +109,9 @@ START_WATCH = 6.0
 #: Readbacks after light, fan and temperatures before saying that the value does not match.
 READBACK_TRIES = 3
 READBACK_PAUSE = 0.5
+#: The speed mode is read back for longer: the real Kobra X updates it a few seconds after the reply.
+SPEED_READBACK_TRIES = 7
+SPEED_READBACK_PAUSE = 2.0
 #: Minimum time allowed for an upload; above it, it grows with the size (see ``upload_timeout``).
 UPLOAD_TIMEOUT = 300.0
 #: Minimum tolerated speed: a 300 MB file gets about 21 minutes.
@@ -122,8 +125,8 @@ OK_CODES = (None, 0, 200)
 
 #: Channel (``slicer`` or ``web``) of the topic of each command. Sources tested on the Kobra X
 #: (kobracontrol, Kobralink) send axes, fan, print, file and ACE on ``slicer``; ``tempature/set``
-#: on ``web`` (and ``print/update``, ``multiColorBox/setInfo``, which this server does not use
-#: and therefore cannot send: a command missing from this table is refused).
+#: on ``web``, and ``print/update`` (speed mode only) on ``web`` too. ``multiColorBox/setInfo`` is
+#: not used and therefore cannot be sent: a command missing from this table is refused.
 #: The light stays on ``web``: that is where it was observed accepted on this printer.
 #: The read queries stay those of the library (``web``).
 COMMAND_CHANNEL: dict[tuple[str, str], str] = {
@@ -136,6 +139,8 @@ COMMAND_CHANNEL: dict[tuple[str, str], str] = {
     ("print", "pause"): "slicer",
     ("print", "resume"): "slicer",
     ("print", "stop"): "slicer",
+    # Speed mode while printing: ``web`` channel in kobracontrol and Kobralink.
+    ("print", "update"): "web",
     ("file", "listLocal"): "web",
 }
 
@@ -165,6 +170,7 @@ StrictBed = Annotated[
 ]
 StrictJogMm = Annotated[int, Field(strict=True, description=f"Whole millimetres, 1-{MAX_JOG_MM}.")]
 StrictFanPct = Annotated[int, Field(strict=True, description="Part cooling fan, 0-100 %.")]
+StrictSpeedMode = Annotated[int, Field(strict=True, description="Speed mode: 1 quiet, 2 standard, 3 sport.")]
 StrictLeveling = Annotated[bool, Field(strict=True, description="Automatic bed leveling before printing.")]
 JogAxis = Literal["x", "y", "z"]
 JogDirection = Literal["plus", "minus"]
@@ -265,6 +271,17 @@ def fan_data(pct: object) -> dict[str, int]:
 
 def job_data(task_id: int | str) -> dict[str, str]:
     return {"taskid": str(task_id)}
+
+
+#: Speed modes (``print_speed_mode``): 1 quiet, 2 standard, 3 sport (Kobralink, kobracontrol).
+SPEED_MODES: dict[int, str] = {1: "quiet", 2: "standard", 3: "sport"}
+
+
+def speed_mode_data(task_id: int | str, mode: object) -> dict[str, Any]:
+    """``print/update`` with the speed mode only; only 1, 2 and 3 are allowed (real integers)."""
+    if isinstance(mode, bool) or not isinstance(mode, int) or mode not in SPEED_MODES:
+        raise Refused("Invalid speed mode: only 1 (quiet), 2 (standard) and 3 (sport) are allowed.")
+    return {"taskid": str(task_id), "settings": {"print_speed_mode": mode}}
 
 
 def start_print_data(filename: str, filesize: int, auto_leveling: bool) -> dict[str, Any]:
@@ -1125,7 +1142,7 @@ class Printer:
             # However it went, the homed position is no longer guaranteed.
             self.homed = False
             return result
-        if check in ("temperature", "fan", "light"):
+        if check in ("temperature", "fan", "light", "speed"):
             return await self._verify_by_reading(plan, result)
         if check == "job":
             try:
@@ -1137,7 +1154,7 @@ class Printer:
         return result
 
     async def _verify_by_reading(self, plan: Plan, result: dict[str, Any]) -> dict[str, Any]:
-        """Temperatures, fan and light: the outcome is compared with the value read back.
+        """Temperatures, fan, light and speed mode: the outcome is compared with the value read back.
 
         - requested value read back, and it was different before: proof of the effect (an
           "uncertain" without a reply becomes "accepted");
@@ -1146,12 +1163,15 @@ class Printer:
         - value already equal before the command: the readback proves nothing.
         """
         check = plan.check
-        kinds = {"temperature": ("tempature",), "fan": ("fan",), "light": ("light",)}[check]
+        kinds = {"temperature": ("tempature",), "fan": ("fan",), "light": ("light",), "speed": ("info",)}[check]
         client: _Client | None = None
         fresh = matched = False
-        for attempt in range(READBACK_TRIES):
+        # The speed mode arrives with ``info``: on the real Kobra X (2026-12-01) the new value showed up
+        # between 1.5 and 8 s after the "updated" 200 reply, so it is read back for longer.
+        tries, pause = (SPEED_READBACK_TRIES, SPEED_READBACK_PAUSE) if check == "speed" else (READBACK_TRIES, READBACK_PAUSE)
+        for attempt in range(tries):
             if attempt:
-                await asyncio.sleep(READBACK_PAUSE)  # the printer may update the value with a short delay
+                await asyncio.sleep(pause)  # the printer may update the value with a short delay
             try:
                 client, fresh = await self.refresh(kinds)
             except Exception:  # noqa: BLE001
@@ -1288,6 +1308,8 @@ def _matches(check: str, data: dict[str, Any], state: PrinterState) -> bool:
         return ok
     if check == "fan":
         return state.fans.fan_speed_pct == data["fan_speed_pct"]
+    if check == "speed":
+        return state.speed_mode_raw == data["settings"]["print_speed_mode"]
     if check == "light":
         light = state.lights[0] if state.lights else None
         if light is None or light.on != bool(data["status"]):
@@ -1302,6 +1324,8 @@ def _read_back(check: str, state: PrinterState) -> dict[str, Any]:
         return {"nozzle_target_c": state.temperatures.nozzle_target, "bed_target_c": state.temperatures.bed_target}
     if check == "fan":
         return {"fan_pct": state.fans.fan_speed_pct}
+    if check == "speed":
+        return {"speed_mode": state.speed_mode_raw}
     light = state.lights[0] if state.lights else None
     return {"on": light.on if light else None, "brightness": light.brightness if light else None}
 
@@ -1382,6 +1406,22 @@ async def _build_job(action: str) -> Plan:
     name = state.job.filename if state.job else None
     verb = {"pause": "PAUSE", "resume": "RESUME"}[action]
     return Plan("print", action, job_data(task_id), f"{verb} the print in progress (file: {name}).", check="job")
+
+
+async def _build_speed(mode: object) -> Plan:
+    """Speed mode: only while a print is running (not paused), on its taskid."""
+    client, state = await PRINTER.fresh_state(("info",))
+    task_id = job_guard(state, "pause")  # same requirement as pause: a running print with an identifier
+    data = speed_mode_data(task_id, mode)
+    name = state.job.filename if state.job else None
+    text = (
+        f"Set speed mode {mode} ({SPEED_MODES[data['settings']['print_speed_mode']]}) for the "
+        f"print in progress (file: {name}); current mode: {state.speed_mode_raw}."
+    )
+    return Plan(
+        "print", "update", data, text, check="speed", wait=SHORT_WAIT, extra={"state_before": state},
+        subject=f"print {name!r} taskid {task_id} mode {mode}",
+    )
 
 
 async def _build_stop() -> Plan:
@@ -1538,8 +1578,8 @@ async def _build_start(filename: object, auto_leveling: object) -> Plan:
         raise Refused("The printer did not report the file size.")
     data = start_print_data(filename, size, auto_leveling)
     text = (
-        f"START PRINTING '{filename}' ({size} bytes) without filament mapping (use_ams=false: behaviour "
-        f"NOT verified with the 4-slot rack of this printer), automatic leveling "
+        f"START PRINTING '{filename}' ({size} bytes) without filament mapping (use_ams=false: in the one "
+        f"real test the printer loaded slot 0 by itself; the slot cannot be chosen), automatic leveling "
         f"{'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed."
     )
     return Plan("print", "start", data, text, check="start", wait=START_WAIT)
@@ -1996,6 +2036,29 @@ async def set_fan(
     return await _execute(lambda: _build_fan(speed_pct), confirm, dry_run, plan, approval, f"fan at {speed_pct}%")
 
 
+async def _plan_set_print_speed(mode, confirm, dry_run):  # type: ignore[no-untyped-def]
+    return await _plan_or_skip(lambda: _build_speed(mode), confirm, dry_run)
+
+
+_confirm_set_print_speed = _make_confirm(_plan_set_print_speed)
+
+
+async def set_print_speed(
+    mode: StrictSpeedMode,
+    confirm: StrictConfirm = False,
+    dry_run: StrictDryRun = False,
+    plan: Annotated[Any, Resolve(_plan_set_print_speed)] = None,
+    approval: Annotated[ElicitationResult[Confirmation], Resolve(_confirm_set_print_speed)] = None,
+) -> dict[str, Any]:
+    """PHYSICAL ACTION: change the speed mode of the print in progress (1 quiet, 2 standard, 3 sport).
+
+    Only while a print is running. The outcome is verified by reading the mode back from the printer.
+    Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
+    """
+    preview = f"set speed mode {mode!r} for the print in progress"
+    return await _execute(lambda: _build_speed(mode), confirm, dry_run, plan, approval, preview)
+
+
 async def _plan_upload_file(local_path, remote_name, confirm, dry_run):  # type: ignore[no-untyped-def]
     return await _plan_or_skip(lambda: _build_upload(local_path, remote_name), confirm, dry_run)
 
@@ -2014,7 +2077,7 @@ async def upload_file(
     """ACTION: upload a local .gcode/.3mf file (absolute path, max 300 MB) to the printer's storage.
 
     Never overwrites: refuses if the name already exists. Does not start the print.
-    Upload was verified on the Kobra X by an external source, not by this server.
+    Upload of a plain .gcode was verified once on the Kobra X by this server; .gcode.3mf is not verified.
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the request (without the token).
     """
     preview = f"upload {local_path!r} to the printer"
@@ -2038,8 +2101,9 @@ async def start_print(
 ) -> dict[str, Any]:
     """PHYSICAL ACTION: start printing a file already in the root of the internal storage, without filament mapping.
 
-    Only while the printer is idle. use_ams=false is not verified on the Kobra X (there only the start
-    with slot mapping is proven). After the start it watches the printer for ~6 s to detect an immediate stop.
+    Only while the printer is idle. Verified once on the Kobra X with use_ams=false: the printer loaded
+    slot 0 by itself, so the slot (colour) cannot be chosen. After the start it watches the printer for
+    ~6 s to detect an immediate stop.
     Proceeds only with confirm=true and the person's confirmation; dry_run=true shows the message.
     """
     preview = f"start printing {filename!r} without the ACE"
@@ -2049,7 +2113,7 @@ async def start_print(
 READ_TOOLS = (get_status, get_temperatures, get_current_job, list_files, get_filaments, get_printer_info)
 ACTION_TOOLS = (
     pause_print, resume_print, stop_print, set_light, set_temperature, home_axes, jog_axis, motors_off,
-    set_fan, upload_file, start_print,
+    set_fan, set_print_speed, upload_file, start_print,
 )
 
 for _fn in READ_TOOLS:
