@@ -17,12 +17,12 @@ from test_server import MODES, _fast, call
 
 from anycubic_lan import AceBox
 
-#: The message and the description of a start without mapping, as they were before the mapping existed.
+#: A start without mapping: the message is the one sent before the mapping existed.
 LEGACY_AMS = {"use_ams": False, "ams_box_mapping": []}
 LEGACY_TEXT = (
     "START PRINTING 'cube.gcode' (12345 bytes) without filament mapping (use_ams=false: in the one "
-    "real test the printer loaded slot 0 by itself; the slot cannot be chosen), automatic leveling "
-    "yes. The printer will heat the nozzle and the bed."
+    "real test the printer loaded slot 0 by itself; pass filament_mapping to choose the slot), "
+    "automatic leveling yes. The printer will heat the nozzle and the bed."
 )
 RED = {"paint_index": 0, "ams_index": 3, "paint_color": [200, 0, 0, 255], "ams_color": [200, 0, 0, 255],
        "material_type": "PLA"}

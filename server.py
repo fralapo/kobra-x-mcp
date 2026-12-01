@@ -1778,8 +1778,8 @@ async def _build_start(filename: object, auto_leveling: object, filament_mapping
     if ams_mapping is None:
         text = (
             f"START PRINTING '{filename}' ({size} bytes) without filament mapping (use_ams=false: in the one "
-            f"real test the printer loaded slot 0 by itself; the slot cannot be chosen), automatic leveling "
-            f"{'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed."
+            f"real test the printer loaded slot 0 by itself; pass filament_mapping to choose the slot), "
+            f"automatic leveling {'yes' if auto_leveling else 'no'}. The printer will heat the nozzle and the bed."
         )
     else:
         # The table is part of what the person confirms: a rack change after the confirmation
