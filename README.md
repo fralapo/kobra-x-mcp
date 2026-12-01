@@ -305,7 +305,7 @@ first layer, started with `[{"filament": 0, "slot": 3}, {"filament": 1, "slot": 
 filaments of the file (`paint_infos`: red, white), fed slot 3 (`extfilbox_filament_feeding`), printed the first layer,
 unfed (`extfilbox_filament_unfeeding`) and read active slot 0 from layer 2 on, then ran in sport mode set with
 `set_print_speed`. The colour change was confirmed by eye. At layer 66 the printer paused
-by itself with "Channel 1 clog detected" (slot 0): the white spool was tangled. The print was stopped; it was not
+by itself with "Channel 1 clog detected" (code 11833, slot 0): the white spool was tangled. The print was stopped; it was not
 finished, so a full multi-colour print to the end is still not verified.
 
 Not verified: slots 1 and 2 through the mapping, a mapping with fewer entries than the file has filaments, a
@@ -399,6 +399,8 @@ Limits enforced in code and covered by the tests:
 
 ## Limitations
 
+- **A pause started by the printer shows no error in `get_status`.** During the "clog detected" pause (code 11833) `open_errors` stayed
+  empty: a client that watches a long print must look at the state (`paused`) and not wait for an error entry.
 - **No raw G-code.** The LAN protocol has no command for arbitrary G-code, and this server does not expose one.
   There are also no tools for the Z offset, free extrusion, firmware updates, or filament drying.
 - **Filament mapping works with one colour change.** With `filament_mapping`, `start_print` chooses the rack slot of
